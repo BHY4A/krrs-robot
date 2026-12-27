@@ -1,7 +1,7 @@
 /* app.js — интерфейс веб-утилиты «Робот-балансир» */
 (function () {
   'use strict';
-  const D = window.LABDATA, L = window.LABS, NC = window.NC, G = window.MATGEN, CH = window.CHARTS, DG = window.DIAG;
+  const D = window.LABDATA, L = window.LABS, G = window.MATGEN, CH = window.CHARTS, DG = window.DIAG;
   const fnum = L.fnum;
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
@@ -33,7 +33,12 @@
     group: '741-15', student: '', teacher: 'Малев Н. А.', city: 'Казань', year: String(new Date().getFullYear()),
     logo: true, explain: true, listings: false, readable: true, watermark: true, codePlain: true, codeNoCm: false, eqNum: false, line1: false, questions: true
   };
-  function loadT() { let t = null; try { t = JSON.parse(localStorage.getItem('rb-title') || 'null'); } catch (e) { t = null; } S.T = Object.assign({}, T_DEF, t || {}); }
+  function titleData(t) {
+    const data = { ...T_DEF };
+    for (const k of Object.keys(data)) if (t && typeof t[k] === typeof data[k]) data[k] = t[k];
+    return data;
+  }
+  function loadT() { let t = null; try { t = JSON.parse(localStorage.getItem('rb-title') || 'null'); } catch (e) { t = null; } S.T = titleData(t); }
   function saveT() { try { localStorage.setItem('rb-title', JSON.stringify(S.T)); } catch (e) { /* ignore */ } autoSave(); }
   function save() { try { localStorage.setItem('rb-state', JSON.stringify({ P: S.P, tab: S.tab })); } catch (e) { /* хранилище недоступно */ } autoSave(); }
   let autoTimer = null;
@@ -41,26 +46,56 @@
     if (S.skipAuto) { S.skipAuto = false; return; }
     clearTimeout(autoTimer);
     const run = () => {
+      autoTimer = null;
       if (!S.P || !S.T) return;
       try { localStorage.setItem('rb-autosave', JSON.stringify({ name: 'Автосохранение', at: Date.now(), tab: S.tab, P: S.P, T: S.T })); } catch (e) { return; }
       const row = $('#slot-auto'); if (row) row.outerHTML = autoRowHtml(), bindAuto();
     };
     if (now) run(); else autoTimer = setTimeout(run, 1200);
   }
+  window.addEventListener('pagehide', () => { if (autoTimer) autoSave(true); });
   const clampV = v => Math.min(VMAX, Math.max(0, v | 0));
+  function fieldIssue(k, v) {
+    if (k === 'dt' && v === 'auto') return '';
+    if (!Number.isFinite(v)) return 'Введите число';
+    const zeroOk = ['fw', 'fm', 'Jm', 'Psi0', 'vref', 'wref', 'Uopen'].includes(k);
+    if (v < 0 || (v === 0 && !zeroOk)) return zeroOk ? 'Значение не может быть отрицательным' : 'Значение должно быть положительным';
+    if (k === 'Psi0' && v > 0.5) return 'Начальный наклон должен быть не больше 0,5 рад';
+    if (k === 'Tsim' && v > 60) return 'Время моделирования — не больше 60 с';
+    if (k === 'dt' && (v < 1e-5 || v > 0.01)) return 'Шаг — от 0,00001 до 0,01 с';
+    return '';
+  }
+  // Ссылка, файл сохранений и ручной ввод должны давать один и тот же набор допустимых параметров.
+  function parameters(data, variant = data && data.variant) {
+    if (!data || typeof data !== 'object' || Array.isArray(data) || variant !== clampV(variant)) throw new Error('Проверьте номер варианта');
+    const p = L.fromVariant(variant);
+    for (const k of Object.keys(p)) {
+      if (k === 'variant' || !Object.hasOwn(data, k)) continue;
+      const v = data[k];
+      if (k === 'dec' ? ![-1, 1, 2, 3, 4, 5, 6].includes(v)
+        : k === 'kpwmRound' ? typeof v !== 'boolean'
+        : k === 'satOrder' ? !['pdf', 'pwm'].includes(v) : fieldIssue(k, v)) throw new Error('Проверьте параметр ' + k);
+      p[k] = v;
+    }
+    return p;
+  }
   function load() {
     let st = null;
-    try { st = JSON.parse(localStorage.getItem('rb-state') || 'null'); } catch (e) { st = null; }
+    try { st = JSON.parse(localStorage.getItem('rb-state') || 'null'); if (st) st.P = parameters(st.P); } catch (e) { st = null; }
     const h = (location.hash || '').match(/^#v(\d+)(?:-(lr\d|data))?(?:&s=([\w-]+))?$/);
     if (h && h[3]) {
       const v = clampV(+h[1]);
-      let diff = {}; try { diff = JSON.parse(decodeURIComponent(escape(atob(h[3].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { diff = {}; }
-      S.P = Object.assign(L.fromVariant(v), diff); S.tab = h[2] || 'data'; S.shared = true;
+      try {
+        const diff = JSON.parse(atob(h[3].replace(/-/g, '+').replace(/_/g, '/')));
+        S.P = parameters(diff, +h[1]); S.tab = h[2] || 'data'; S.shared = true;
+      } catch (e) {
+        S.P = L.fromVariant(v); S.tab = 'data'; toast('Не удалось прочитать ссылку. Показаны исходные данные варианта.');
+      }
     } else if (h) {
       const v = clampV(+h[1]);
-      S.P = (st && st.P && st.P.variant === v) ? Object.assign(L.defaults(), st.P) : L.fromVariant(v);
+      S.P = (st && st.P && st.P.variant === v) ? st.P : L.fromVariant(v);
       S.tab = h[2] || (st && st.tab) || 'data';
-    } else if (st && st.P) { S.P = Object.assign(L.defaults(), st.P); S.tab = st.tab || 'data'; }
+    } else if (st && st.P) { S.P = st.P; S.tab = st.tab || 'data'; }
     else { S.P = L.fromVariant(1); S.tab = 'data'; }
     if (S.tab !== 'data' && !TABS.includes(S.tab)) S.tab = 'data';
   }
@@ -68,7 +103,7 @@
 
   function recompute() {
     try { S.R = L.compute(S.P); S.err = null; }
-    catch (e) { console.error(e); S.err = e; }
+    catch (e) { S.err = e; S.R = null; }
     S.sims = {};
     save(); setHash();
     renderTop();
@@ -81,15 +116,17 @@
     try { return katex.renderToString(texify(s), { displayMode: !!display, throwOnError: false, strict: 'ignore', output: 'html' }); }
     catch (e) { return '<code>' + esc(s) + '</code>'; }
   }
-  function esc(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function esc(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   const pw = v => String(v === undefined || v === null ? '' : v).replace(/·10\^(-?\d+)/g, (m, e) => '·10<sup>' + e.replace('-', '−') + '</sup>');
-  function cell(c) { c = pw(c); return /[_^{\\]/.test(c) && !/</.test(c) ? tex(c.replace(/ψ/g, '\\psi').replace(/φ/g, '\\phi')) : c; }
+  function cell(c, render) { c = pw(c); return /[_^{\\]/.test(c) && !/</.test(c) ? render(c.replace(/ψ/g, '\\psi').replace(/φ/g, '\\phi')) : c; }
 
   /* ---------------- шапка ---------------- */
   function renderTop() {
     const sel = $('#var-sel');
     if (sel.options.length !== NV) sel.innerHTML = D.variants.map(v => `<option value="${v.no}">${vLabel(v.no)}</option>`).join('');
     sel.value = S.P.variant;
+    $('#var-prev').disabled = S.P.variant === 0;
+    $('#var-next').disabled = S.P.variant === VMAX;
     $$('nav.rail a').forEach(a => a.setAttribute('aria-current', a.dataset.tab === S.tab ? 'page' : 'false'));
     const R = S.R, P = S.P;
     const foot = $('#rail-foot');
@@ -110,7 +147,13 @@
   /* ---------------- вкладки ---------------- */
   function renderTab() {
     const main = $('#main');
-    if (S.err) { main.innerHTML = `<div class="sheet"><div class="sheet-body"><div class="note bad" style="margin-top:20px">Ошибка расчёта: ${esc(S.err.message)}. Проверьте исходные данные.</div></div></div>`; return; }
+    if (window.Plotly) $$('.js-plotly-plot', main).forEach(el => Plotly.purge(el));
+    for (const map of [CALC, CODE, CHKIDX]) Object.keys(map).forEach(key => delete map[key]);
+    if (S.err) {
+      main.innerHTML = `<div class="sheet"><div class="sheet-body"><div class="note bad" role="alert">${esc(S.err.message)}</div><button class="btn" id="reset-var">Вернуть исходные данные варианта</button></div></div>`;
+      $('#reset-var').onclick = () => { S.P = L.fromVariant(S.P.variant); S.tab = 'data'; recompute(); };
+      buildToc(); return;
+    }
     if (S.tab === 'data') renderData(main);
     else renderLab(main, S.tab);
     $$('nav.rail a').forEach(a => a.setAttribute('aria-current', a.dataset.tab === S.tab ? 'page' : 'false'));
@@ -124,7 +167,7 @@
       if (!el.id) el.id = 'sec-' + S.tab + '-' + k;
       const t = el.classList.contains('files') ? 'Файлы для MATLAB' : el.textContent.trim().replace(/\s+/g, ' ');
       const m = t.match(/^(\d+(?:\.\d+)?)\.?\s+(.*)$/);
-      out.push({ id: el.id, no: m ? m[1] : '', t: m ? m[2] : t, el });
+      out.push({ id: el.id, no: m ? m[1] : '', t: m ? m[2] : t, el, section: el.closest('.data-page .dsec') || el });
     });
     return out;
   }
@@ -158,11 +201,12 @@
   function spy() {
     if (!tocList.length) return;
     if (tocLock) { markToc(tocLock); return; }
-    const lim = window.innerWidth <= 960 ? 150 : 110;
+    const lim = Math.max(window.innerWidth <= 960 ? 150 : 110, $('.top').offsetHeight + 28);
     let act = tocList[0].id;
-    for (const it of tocList) { if (it.el.getBoundingClientRect().top - lim <= 0) act = it.id; else break; }
+    // Быстрые переходы «Отчёт и файлы» и «Сохранения» прокручивают к краю секции выше заголовка.
+    for (const it of tocList) { if (it.section.getBoundingClientRect().top <= lim) act = it.id; else break; }
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) {
-      for (const it of tocList) { const r = it.el.getBoundingClientRect(); if (r.top < window.innerHeight * 0.6 && !it.el.classList.contains('files')) act = it.id; }
+      for (const it of tocList) { const r = it.section.getBoundingClientRect(); if (r.top < window.innerHeight * 0.6 && !it.el.classList.contains('files')) act = it.id; }
     }
     markToc(act);
     const on = $('.rail-toc a.on'), box = $('nav.rail');
@@ -203,7 +247,6 @@
     if (d.table) return `<div class="ex on ex-wide"><div class="ex-b">${d.table}</div></div>`;
     return box(d.la, d.a, !d.b_on) + box(d.lb, d.b, d.b_on) + (d.note ? `<p class="ex-note">${d.note}</p>` : '');
   }
-  function altR(patch) { try { return L.compute(Object.assign({}, S.P, patch)); } catch (e) { return S.R; } }
   const F = t => `<div class="ex-f">${t}</div>`;
   const TX = t => `<p class="ex-p">${t}</p>`;
   const PV = {
@@ -216,7 +259,7 @@
     },
     satOrder() {
       const on = S.P.satOrder === 'pwm', P = S.P;
-      const body = pwm => F(pwm ? 'Round → Saturation (±' + P.PWMmax + ') → 1/K<sub>PWM</sub>' : 'Round → 1/K<sub>PWM</sub> → Saturation (±' + P.PWMmax + ')') + TX(pwm ? 'Напряжение ограничено ±' + fnum(P.Upit) + ' В — как у реального робота.' : 'Ограничение ±' + P.PWMmax + ' уже в вольтах: при U<sub>пит</sub> = ' + fnum(P.Upit) + ' В оно не срабатывает.');
+      const body = pwm => F(pwm ? 'Round → Saturation (±' + P.PWMmax + ') → 1/K<sub>PWM</sub>' : 'Round → 1/K<sub>PWM</sub> → Saturation (±' + P.PWMmax + ')') + TX('Ограничение напряжения ±' + fnum(pwm ? P.PWMmax / S.R.KPWM : P.PWMmax, 6) + ' В.');
       return { la: 'Как в методичке (рекомендуется)', a: body(false), lb: 'ШИМ до перевода в вольты', b: body(true), b_on: on, note: 'Влияет только на модель с неидеальностями (real_model = 1): с ограничением ±' + fnum(P.Upit) + ' В шум дифференцирования квантованных энкодеров может насыщать двигатели, и робот теряет устойчивость.' };
     },
     kpwmRound() {
@@ -298,26 +341,57 @@
     const base = L.fromVariant(S.P.variant), diff = {};
     for (const k of Object.keys(S.P)) if (k !== 'variant' && JSON.stringify(S.P[k]) !== JSON.stringify(base[k])) diff[k] = S.P[k];
     let h = '#v' + S.P.variant + '-' + S.tab;
-    if (Object.keys(diff).length) h += '&s=' + btoa(unescape(encodeURIComponent(JSON.stringify(diff)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    // Даже пустой набор правок отличает ссылку от восстановления сессии из localStorage.
+    h += '&s=' + btoa(JSON.stringify(diff)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return location.href.split('#')[0] + h;
   }
   function share() { copyText(shareUrl(), 'Ссылка скопирована: по ней откроется этот же расчёт'); }
   /* ---------- слоты сохранений ---------- */
   const SLOT_KEY = 'rb-slots', SLOT_N = 5;
-  function getSlots() { let a = null; try { a = JSON.parse(localStorage.getItem(SLOT_KEY) || 'null'); } catch (e) { a = null; } a = Array.isArray(a) ? a : []; while (a.length < SLOT_N) a.push(null); return a.slice(0, SLOT_N); }
+  function readSlot(sl) {
+    const P = parameters(sl.P), T = titleData(sl.T);
+    const name = typeof sl.name === 'string' && sl.name.trim() || 'Текущий расчёт · ' + (P.variant ? 'вариант ' + P.variant : 'пример');
+    return { name, at: Number.isFinite(sl.at) ? sl.at : Date.now(), tab: TABS.includes(sl.tab) ? sl.tab : 'data', P, T };
+  }
+  function getSlots() {
+    let a;
+    try { a = JSON.parse(localStorage.getItem(SLOT_KEY)); } catch (e) { a = null; }
+    return Array.from({ length: SLOT_N }, (_, k) => {
+      try { return a && a[k] ? readSlot(a[k]) : null; } catch (e) { return null; }
+    });
+  }
+  function importSlots(data) {
+    if (!data || data.app !== 'rb-lab' || !Array.isArray(data.slots)) throw new Error('fmt');
+    const a = getSlots(), incoming = data.slots.filter(Boolean).map(readSlot);
+    // В экспорт попадает и расчёт, который пользователь ещё не записывал в именованный слот.
+    const same = (x, y) => x && JSON.stringify([x.P, x.T]) === JSON.stringify([y.P, y.T]);
+    if (data.current) {
+      const current = readSlot(data.current);
+      if (![...a, ...incoming].some(sl => same(sl, current))) incoming.unshift(current);
+    }
+    let added = 0, skipped = 0;
+    for (const sl of incoming) {
+      if (a.some(x => same(x, sl) && x.name === sl.name)) continue;
+      const k = a.indexOf(null);
+      if (k < 0) { skipped++; continue; }
+      a[k] = sl; added++;
+    }
+    if (added && !putSlots(a)) return;
+    toast(added || skipped ? 'Добавлено сохранений — ' + added + (skipped ? '. Не хватило места для ' + skipped : '') : 'Новых сохранений нет');
+  }
   function putSlots(a) { try { localStorage.setItem(SLOT_KEY, JSON.stringify(a)); return true; } catch (e) { toast('Браузер не разрешает сохранять данные на этой странице'); return false; } }
   function slotMeta(sl) {
     const d = new Date(sl.at), pad = x => String(x).padStart(2, '0');
     return `${sl.P.variant ? 'Вариант ' + sl.P.variant : 'Пример методички'}${sl.T && sl.T.student ? ' · ' + esc(sl.T.student) : ''} · ${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
-  function getAuto() { try { return JSON.parse(localStorage.getItem('rb-autosave') || 'null'); } catch (e) { return null; } }
+  function getAuto() { try { const sl = JSON.parse(localStorage.getItem('rb-autosave')); return sl ? readSlot(sl) : null; } catch (e) { return null; } }
   function autoRowHtml() {
     const sl = getAuto();
     return `<div class="opt slot auto" id="slot-auto"><div class="opt-t"><b><i class="slot-no">А</i>Автосохранение</b><span>${sl ? slotMeta(sl) + ' · обновляется само после каждого изменения; загрузка слота его не затирает' : 'Появится после первого изменения'}</span></div><div class="opt-c slot-act">${sl ? '<button class="btn primary" id="slot-auto-load">Загрузить</button>' : ''}</div></div>`;
   }
   function bindAuto() {
     const b = $('#slot-auto-load'); if (!b) return;
-    b.onclick = () => { const sl = getAuto(); if (!sl) return; S.P = Object.assign(L.defaults(), sl.P); S.T = Object.assign({}, T_DEF, sl.T || {}); S.skipAuto = true; saveT(); S.skipAuto = true; recompute(); toast('Загружено автосохранение'); };
+    b.onclick = () => { const sl = getAuto(); if (!sl) return; clearTimeout(autoTimer); autoTimer = null; S.P = sl.P; S.T = sl.T; S.skipAuto = true; saveT(); S.skipAuto = true; recompute(); toast('Загружено автосохранение'); };
   }
   function slotsHtml() {
     return autoRowHtml() + getSlots().map((sl, k) => `<div class="opt slot${sl ? '' : ' empty'}"><div class="opt-t"><b><i class="slot-no">${k + 1}</i>${sl ? esc(sl.name) : 'Пустой слот'}</b><span>${sl ? slotMeta(sl) : 'Сохраните сюда текущее состояние'}</span></div><div class="opt-c slot-act">
@@ -350,19 +424,17 @@
       const rd = new FileReader();
       rd.onload = () => {
         try {
-          const j = JSON.parse(rd.result); if (!j || j.app !== 'rb-lab' || !Array.isArray(j.slots)) throw new Error('fmt');
-          const a = getSlots(); let n = 0;
-          j.slots.forEach(sl => { if (!sl || !sl.P) return; const k = a.findIndex(x => !x); if (k < 0) return; a[k] = sl; n++; });
-          if (putSlots(a)) { toast(n ? 'Импортировано сохранений: ' + n : 'Нет свободных слотов или пустой файл'); redraw(); }
+          importSlots(JSON.parse(rd.result)); redraw();
         } catch (e) { toast('Это не файл сохранений утилиты'); }
         im.value = '';
       };
+      rd.onerror = () => { toast('Не удалось прочитать файл'); im.value = ''; };
       rd.readAsText(f);
     };
   }
   function renderData(main) {
     const P = S.P, R = S.R, V = L.fromVariant(P.variant), DEF = L.defaults();
-    const vrows = D.variants.map(v => `<tr data-v="${v.no}" class="${v.no === P.variant ? 'on' : ''}"><td class="num">${v.no || 'пр.'}</td>${L.VKEYS.map(k => `<td class="num">${fnum(v[k])}</td>`).join('')}</tr>`).join('');
+    const vrows = D.variants.map(v => `<tr data-v="${v.no}" tabindex="0" class="${v.no === P.variant ? 'on' : ''}"><td class="num">${v.no || 'пр.'}</td>${L.VKEYS.map(k => `<td class="num">${pw(fnum(v[k]))}</td>`).join('')}</tr>`).join('');
     main.innerHTML = `<article class="sheet">
       <header class="sheet-head"><div><div class="eyebrow">Система исходных данных · таблица «Варианты»</div><h1>${P.variant ? 'Вариант ' + P.variant : 'Пример из методички'}</h1>
         <p class="lead">Выберите вариант вверху страницы — все этапы работы пересчитаются автоматически. Любое значение можно изменить: изменённые поля подсвечиваются. Вариант «пр.» — пример из текста методички (для сверки: K<sub>lqr</sub> = [−0,7071 −39,46 −1,5731 −4,0596]).</p></div>
@@ -381,10 +453,10 @@
           <div class="opts">
             ${optRow('Точность вывода чисел', '«Авто» — 4 значащие цифры, целая часть не округляется. Цифра — фиксированное число знаков после запятой. На сам расчёт не влияет.', seg('P', 'dec', P.dec === undefined ? -1 : +P.dec, [[-1, 'Авто'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6']], 'num'))}
             ${optRow('Коэффициент ШИМ', 'В методичке K<sub>PWM</sub> = 127/12 записан как 10,58.', seg('P', 'kpwmRound', !!P.kpwmRound, [[false, 'Точно'], [true, 'До 0,01']], 'bool'))}
-            ${optRow('Порядок блоков Real_in', 'Где стоит ограничение Saturation — до или после перевода ШИМ в вольты. В методичке Saturation стоит после Gain 1/K<sub>PWM</sub> и ограничивает уже вольты пределами ±127, то есть фактически не работает. Физически правильнее «ШИМ до вольт», но с весами LQR из методички двигатели тогда насыщаются шумом энкодеров и робот в модели с неидеальностями падает в 12 из 28 вариантов. Поэтому рекомендуемый вариант здесь — как в методичке; «ШИМ до вольт» — чтобы показать влияние ограничения питания.', seg('P', 'satOrder', P.satOrder || 'pdf', [['pdf', 'Как в методичке (рекомендуется)'], ['pwm', 'ШИМ до вольт']], 'str'))}
+            ${optRow('Порядок блоков Real_in', 'В методичке блок Saturation стоит после перевода ШИМ в вольты. При стандартных параметрах предел составляет ±127 В. Если ограничить ШИМ до перевода в вольты, предел снизится примерно до ±12 В. При таком ограничении и стандартных весах LQR робот с неидеальными датчиками падает в 12 из 28 вариантов.', seg('P', 'satOrder', P.satOrder || 'pdf', [['pdf', 'Как в методичке (рекомендуется)'], ['pwm', 'ШИМ до вольт']], 'str'))}
           </div>
           <details class="adv"><summary>Константы модели и моделирования (g, ШИМ, ψ₀, уставки, шаг, веса LQR)</summary><div class="in"><div class="form-grid">${ADV.map(f => fld(f[0], f[1], f[2], f[3], P[f[0]], String(DEF[f[0]]) !== String(P[f[0]]))).join('')}</div>
-            <p class="dhint">По умолчанию — значения методички: g = 9,81 м/с², U<sub>пит</sub> = 12 В, ШИМ ±127, ψ<sub>0</sub> = 0,01 рад, уставки скоростей 1 рад/с, Q = eye(n), R = eye(2). Шаг «auto» = ${fnum(R.dtAuto)} с — меньше постоянной времени быстрейшего полюса замкнутой системы (1/|p|<sub>max</sub> = ${fnum(1 / R.pmax)} с); он же задаётся решателю ode4 в генерируемой модели.</p></div></details>
+            <p class="dhint">По умолчанию g = 9,81 м/с², U<sub>пит</sub> = 12 В, ШИМ ±127, ψ<sub>0</sub> = 0,01 рад, уставки скоростей 1 рад/с, Q = eye(n), R = eye(2). <span id="step-hint">${stepHint(R)}</span></p></div></details>
         </section>
         <section class="dsec set set-rep" data-set="настройки отчёта">
           <h2>3. Отчёт и файлы</h2>
@@ -417,7 +489,7 @@
           <p class="dlead">Текущее состояние запоминается автоматически и восстанавливается при следующем открытии сайта; отдельно ведётся автосохранение. Чтобы держать несколько наборов (например, свой вариант и вариант одногруппника), сохраните их в слоты.</p>
           <div class="opts slots" id="slots">${slotsHtml()}</div>
           <div class="dact"><button class="btn" id="share2">${LINK_ICON} Скопировать ссылку на расчёт</button><button class="btn" id="slots-exp">${dlIcon()} Экспорт в файл</button><label class="btn" for="slots-imp-f">Импорт из файла</label><input type="file" id="slots-imp-f" accept=".json,application/json" hidden></div>
-          <p class="dhint">Ссылка содержит вариант и все ваши правки — по ней одногруппник откроет ровно этот расчёт; данные титульного листа в ссылку не попадают. Слоты хранятся только в этом браузере на этом устройстве; чтобы перенести их, сохраните файл экспорта.</p>
+          <p class="dhint">В ссылку входят вариант и параметры расчёта. Файл экспорта также содержит титульный лист и все сохранения. При импорте новые расчёты занимают свободные слоты. Чтобы открыть один из них, нажмите «Загрузить».</p>
         </section>
       </div></article>`;
     bindSlots();
@@ -426,34 +498,53 @@
     $$('#main input[data-key], #main select[data-key]').forEach(el => el.addEventListener('change', onField));
     $$('#main .seg button').forEach(b => b.onclick = () => {
       const g = b.parentElement, raw = b.dataset.val, v = g.dataset.kind === 'bool' ? raw === 'true' : g.dataset.kind === 'str' ? raw : +raw;
+      if (g.dataset.scope === 'P') { if (!updateParameter(g.dataset.key, v)) return; }
+      else { S.T[g.dataset.key] = v; saveT(); refreshPv(g.dataset.key); }
       $$('button', g).forEach(x => x.setAttribute('aria-checked', String(x === b)));
-      if (g.dataset.scope === 'P') { S.P[g.dataset.key] = v; recompute(); } else { S.T[g.dataset.key] = v; saveT(); refreshPv(g.dataset.key); }
     });
     $('#reset-var').onclick = () => { S.P = L.fromVariant(S.P.variant); recompute(); };
     $('#go-lr1').onclick = () => go('lr1');
-    $$('#main [data-tkey]').forEach(el => el.addEventListener('change', () => { S.T[el.dataset.tkey] = el.type === 'checkbox' ? el.checked : el.value; saveT(); refreshPv(el.dataset.tkey); }));
+    $$('#main [data-tkey]').forEach(el => el.addEventListener('input', () => { S.T[el.dataset.tkey] = el.type === 'checkbox' ? el.checked : el.value; saveT(); refreshPv(el.dataset.tkey); }));
     $$('#main [data-docx]').forEach(b => b.onclick = () => makeDocx(b));
-    $$('.var-table tr[data-v]').forEach(tr => tr.onclick = () => setVariant(+tr.dataset.v));
+    $$('.var-table tr[data-v]').forEach(tr => {
+      tr.onclick = () => setVariant(+tr.dataset.v);
+      tr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tr.click(); } };
+    });
   }
   function tfld(key, label, ph) {
     return `<div class="fld"><label for="t-${key}"><span>${label}</span></label><input id="t-${key}" data-tkey="${key}" value="${esc(S.T[key] || '')}" placeholder="${esc(ph)}" autocomplete="off" class="txt"></div>`;
   }
+  function stepHint(R) {
+    const adjusted = Math.abs(R.tEnd - R.P.Tsim) > 1e-12 ? ` Для целого числа шагов на этапах 3 и 4 расчёт закончится при t = ${pw(fnum(R.tEnd, 8))} с.` : '';
+    return `Автоматический шаг равен ${pw(fnum(R.dtAuto))} с. Постоянная времени быстрейшего полюса 1/|p|<sub>max</sub> = ${pw(fnum(1 / R.pmax))} с. В модели Simulink шаг ode4 равен ${pw(fnum(R.dt))} с.${adjusted}`;
+  }
+  // Сохраняем элементы формы при выходе из поля, иначе теряются следующий клик и переход по Tab.
+  function updateParameter(k, v) {
+    if (v === S.P[k]) return true;
+    const P = { ...S.P, [k]: v };
+    let R;
+    try { R = L.compute(P); } catch (e) { toast(e.message); return false; }
+    S.P = P; S.R = R; S.sims = {};
+    save(); setHash(); renderTop();
+    $('.sheet-head .stamp').outerHTML = stamp(0);
+    $('#step-hint').innerHTML = stepHint(R);
+    for (const key of ['dec', 'kpwmRound', 'satOrder', 'eqNum', 'explain']) refreshPv(key);
+    if (k === 'dec') $$('.var-table tr[data-v]').forEach(tr => {
+      const row = D.variants[+tr.dataset.v];
+      L.VKEYS.forEach((key, i) => { tr.cells[i + 1].innerHTML = pw(fnum(row[key])); });
+    });
+    return true;
+  }
   function onField(e) {
     const el = e.target, k = el.dataset.key;
-    let v;
-    const raw = el.value.trim().replace(',', '.');
-    if (k === 'dt' && (raw === '' || /^(auto|авто)$/i.test(raw))) v = 'auto';
-    else {
-      v = parseFloat(raw);
-      if (!isFinite(v)) { toast('Введите число'); el.value = S.P[k]; return; }
-      const zeroOk = ['fw', 'fm', 'Jm', 'Psi0', 'vref', 'wref', 'Uopen'];
-      if (v < 0 || (v === 0 && !zeroOk.includes(k))) { toast(zeroOk.includes(k) ? 'Значение не может быть отрицательным' : 'Значение должно быть положительным'); el.value = S.P[k]; return; }
-      if (k === 'Psi0' && v > 0.5) { toast('Начальный наклон должен быть малым (линейная модель): не больше 0,5 рад'); el.value = S.P[k]; return; }
-      if (k === 'Tsim' && v > 60) { toast('Время моделирования — не больше 60 с'); el.value = S.P[k]; return; }
-      if (k === 'dt' && (v < 1e-5 || v > 0.01)) { toast('Шаг — от 0,00001 до 0,01 с'); el.value = S.P[k]; return; }
-    }
-    S.P[k] = v;
-    recompute();
+    const raw = el.value.trim().replace(',', '.').replace('−', '-');
+    const v = k === 'dt' && /^(auto|авто)?$/i.test(raw) ? 'auto'
+      : /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw) ? Number(raw) : NaN;
+    const issue = fieldIssue(k, v);
+    if (issue) toast(issue);
+    else updateParameter(k, v);
+    el.value = String(S.P[k]).replace('.', ',');
+    el.closest('.fld').classList.toggle('changed', S.P[k] !== L.fromVariant(S.P.variant)[k]);
   }
   function setVariant(v) { v = clampV(v); const keep = {}; ['dec', 'satOrder', 'kpwmRound'].forEach(k => keep[k] = S.P[k]); S.P = Object.assign(L.fromVariant(v), keep); recompute(); }
 
@@ -463,21 +554,23 @@
     const k = (a, b, u) => `<div class="kpi"><div class="k">${a}</div><div class="v">${pw(b)}${u ? ' <small>' + u + '</small>' : ''}</div></div>`;
     switch (tab) {
       case 'lr1': return k('J<sub>w</sub>', fnum(md.Jw), 'кг·м²') + k('J<sub>ψ</sub>', fnum(md.Jpsi), 'кг·м²') + k('J<sub>φ</sub>', fnum(md.Jphi), 'кг·м²') + k('α', fnum(md.alpha), 'Н·м/В') + k('β', fnum(md.beta), 'Н·м·с/рад') + k('I / J / K', fnum(md.I) + ' / ' + fnum(md.J) + ' / ' + fnum(md.K));
-      case 'lr2': return k('λ<sub>max</sub> (g > 0)', fnum(R.lamU), 'с⁻¹') + k('Устойчивость', 'нет — робот падает') + (R.osc ? k('Период (g < 0)', fnum(R.osc.T), 'с') + k('ζ (g < 0)', fnum(R.osc.zeta)) : '') + k('θ̇<sub>уст</sub> при ' + fnum(P.Uopen) + ' В', fnum(R.thdSS), 'рад/с');
+      case 'lr2': return k('λ<sub>max</sub> (g > 0)', fnum(R.lamU), 'с⁻¹') + k('Устойчивость при g > 0', 'нет') + (R.osc ? k('Период (g < 0)', fnum(R.osc.T), 'с') + k('ζ (g < 0)', fnum(R.osc.zeta)) : '') + k('θ̇<sub>уст</sub> при ' + fnum(P.Uopen) + ' В', fnum(R.thdSS), 'рад/с');
       case 'lr3': return k('K<sub>PWM</sub>', fnum(R.KPWM, 6)) + k('Δv = 1/K<sub>PWM</sub>', fnum(1 / R.KPWM), 'В') + k('W/(2R)', fnum(P.W / (2 * P.R))) + k('Шаг энкодера / гироскопа', '1° / 1°/с') + k('Шаг моделирования', fnum(R.dt), 'с');
       case 'lr4': return k('K<sub>ψ</sub> (s1)', fnum(R.lqr.s1.K[0][1])) + k('K<sub>ψ̇</sub> (s1)', fnum(R.lqr.s1.K[0][3])) + k('max Re p (s1)', fnum(Math.max(...R.lqr.s1.poles.map(z => z[0]))), 'с⁻¹') + k('|p|<sub>max</sub>', fnum(R.pmax), 'с⁻¹') + k('ψ<sub>0</sub>', fnum(P.Psi0), 'рад') + k('Уставки θ̇ / φ̇', fnum(P.vref) + ' / ' + fnum(P.wref), 'рад/с');
     }
     return '';
   }
-  function renderItems(items, tab) {
+  function renderItems(items, tab, offline = false) {
     let h = '', fig = 0; const seen = {};
+    const inline = offline ? src => mathml(src, true) : tex;
+    const formula = offline ? (src, desc) => `<div class="calc"><div class="calc-math">${mathml(src)}</div>${desc ? `<div class="calc-desc">${esc(desc)}</div>` : ''}</div>` : calcCard;
     for (const it of items) {
       if (it.repOnly) continue;
       switch (it.k) {
-        case 'h': h += `<h2>${esc(it.t)}</h2>` + (window.MDOC ? MDOC.theory(tab, it.t) : ''); break;
+        case 'h': h += `<h2>${esc(it.t)}</h2>` + (!offline && window.MDOC ? MDOC.theory(tab, it.t) : ''); break;
         case 'p': h += `<p>${pw(it.t)}</p>`; break;
         case 'note': h += `<div class="note ${it.kind}">${pw(it.t)}</div>`; break;
-        case 'tex': h += calcCard(it.t, window.EXPLAIN ? EXPLAIN.texDesc(it.desc) : ''); break;
+        case 'tex': h += formula(it.t, window.EXPLAIN ? EXPLAIN.texDesc(it.desc) : ''); break;
         case 'eq': {
           let s = it.lhs;
           if (it.formula) s += '=' + it.formula;
@@ -485,12 +578,12 @@
           s += '=' + L.n(it.val, it.sig) + (it.unit ? '\\ \\text{' + it.unit + '}' : '');
           const d = window.EXPLAIN ? EXPLAIN.eqDesc(it.lhs) : '';
           const n = seen[it.lhs] = (seen[it.lhs] || 0) + 1, ck = tab + '|' + it.lhs + '|' + n;
-          CHKIDX[ck] = { tab, lhs: it.lhs, n, val: it.val, unit: it.unit || '', order: Object.keys(CHKIDX).length };
-          h += calcCard(s, d, ck); break;
+          if (!offline) CHKIDX[ck] = { tab, lhs: it.lhs, n, val: it.val, unit: it.unit || '', order: Object.keys(CHKIDX).length };
+          h += formula(s, d, ck); break;
         }
-        case 'check': h += `<div class="check ${it.ok ? '' : 'bad'}"><span class="mark">${it.ok ? '✓' : '!'}</span><div class="body">${tex(it.tex, false)}<div class="ct">${it.t || ''}</div></div></div>`; break;
-        case 'table': h += `<div class="tbl"><table>${it.caption ? `<caption>${esc(it.caption)}</caption>` : ''}<thead><tr>${it.head.map(c => `<th>${cell(c)}</th>`).join('')}</tr></thead><tbody>${it.rows.map(r => `<tr>${r.map(c => `<td>${cell(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`; break;
-        case 'code': h += codeBlock(it.t, it.title, it.lang); break;
+        case 'check': h += `<div class="check ${it.ok ? '' : 'bad'}"><span class="mark">${it.ok ? '✓' : '!'}</span><div class="body">${inline(it.tex)}<div class="ct">${it.t || ''}</div></div></div>`; break;
+        case 'table': h += `<div class="tbl"><table>${it.caption ? `<caption>${esc(it.caption)}</caption>` : ''}<thead><tr>${it.head.map(c => `<th>${cell(c, inline)}</th>`).join('')}</tr></thead><tbody>${it.rows.map(r => `<tr>${r.map(c => `<td>${cell(c, inline)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`; break;
+        case 'code': h += offline ? `<div class="code-head">${esc(it.title)}</div><pre>${esc(mcode(it.t, it.lang))}</pre>` : codeBlock(it.t, it.title, it.lang); break;
         case 'plot': fig++; h += `<figure class="fig"><div class="plot" id="p-${it.id}"><div class="plot-wait"><span><span class="spinner"></span>Моделирование…</span></div></div><figcaption><span><b>Рис. ${tab.slice(2)}.${fig}.</b> ${esc(it.title)}</span></figcaption></figure>`; break;
         case 'diagram': h += `<div class="diagram" id="d-${it.id}"><p class="dcap">${esc(it.title)}<span class="dhint-r">наведите на блок — что ввести в его параметрах</span></p>${diagramSvg(it.id)}</div>`; break;
         case 'simres': h += `<div class="tbl" id="s-${it.id}"><table><caption>${esc(it.title)}</caption><tbody><tr><td><span class="spinner"></span>Идёт моделирование…</td></tr></tbody></table></div>`; break;
@@ -568,12 +661,12 @@
     rows.forEach(r => { if (CHK.vals[chkKey(r.dataset.ck)] !== undefined) verdict(r.dataset.ck, r); });
     chkSummary();
   }
-  function mathml(src) {
-    let h = katex.renderToString(texify(src), { displayMode: true, output: 'mathml', throwOnError: false, strict: 'ignore' });
+  function mathml(src, inline = false) {
+    let h = katex.renderToString(texify(src), { displayMode: !inline, output: 'mathml', throwOnError: false, strict: 'ignore' });
     const a = h.indexOf('<math'), b = h.lastIndexOf('</math>');
     h = h.slice(a, b + 7);
     h = h.replace(/<annotation[\s\S]*?<\/annotation>/g, '').replace(/<\/?semantics>/g, '');
-    h = h.replace(/^<math[^>]*>/, '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">');
+    h = h.replace(/^<math[^>]*>/, '<math xmlns="http://www.w3.org/1998/Math/MathML" display="' + (inline ? 'inline' : 'block') + '">');
     h = h.replace(/<mi>([\u0370-\u03ff])<\/mi>/g, '<mi mathvariant="normal">$1</mi>');
     return h;
   }
@@ -669,29 +762,28 @@
         ['Угол наклона ψ<sub>уст</sub> (g < 0), рад', f(tailv(o.psi)), f(R.psiSS)],
         ['Период колебаний ψ (g < 0), с', isFinite(Tm) ? f(Tm, 3) : '—', R.osc ? f(R.osc.T, 3) + ' (2π/ω)' : 'колебаний нет'],
         ['Наибольшее отклонение |ψ|<sub>max</sub> (g < 0), рад', f(Math.max(...o.psi.map(Math.abs)), 3), ''],
-        ['ψ в конце моделирования при g > 0 (t = ' + f(up.o.t[up.o.t.length - 1], 3) + ' с), рад', f(up.o.psi[up.o.psi.length - 1], 3), 'неограниченно растёт']];
+        ['ψ в конце моделирования при g > 0 (t = ' + f(up.o.t[up.o.t.length - 1], 3) + ' с), рад', f(up.o.psi[up.o.psi.length - 1], 3), P.Uopen ? 'растёт по модулю' : '0']];
     }
     if (id === 'sr_lr3') {
       const a = s.sys0, b = s.sys0r; if (!a || !b) return null;
-      const lv = arr => new Set(arr.map(v => Math.round(v * 1000) / 1000)).size;
       return [['enc<sub>l</sub> в конце, град', f(a.o.encl[a.o.encl.length - 1]), f(b.o.encl[b.o.encl.length - 1])],
         ['enc<sub>r</sub> в конце, град', f(a.o.encr[a.o.encr.length - 1]), f(b.o.encr[b.o.encr.length - 1])],
-        ['Наибольшее |gyro|, град/с', f(Math.max(...a.o.gyro.map(Math.abs)), 3), f(Math.max(...b.o.gyro.map(Math.abs)), 3)],
-        ['Число различных уровней gyro', '—', String(lv(b.o.gyro))],
+        ['Наибольшее |gyro|, град/с', f(a.o.gyroMax, 3), f(b.o.gyroMax, 3)],
+        ['Число различных уровней gyro', '—', String(b.o.gyroLevels)],
         ['Напряжение на двигателях, В', f(a.o.vl[a.o.vl.length - 1]), f(b.o.vl[b.o.vl.length - 1])]];
     }
     const key = { sr_lr4_1: 'lqr1', sr_lr4_3: 'lqr3', sr_lr4_4: 'lqr4', sr_lr4_4r: 'lqr4r' }[id];
     const r = s[key]; if (!r) return null;
     const st = r.st, mode3 = key === 'lqr4' || key === 'lqr4r';
     const rows = [];
-    if (st.fell) rows.push(['<span class="fell">Робот упал</span>', 't = ' + f(st.tFell, 3) + ' с', 'система потеряла устойчивость']);
+    if (st.fell) rows.push(['<span class="fell">Робот упал</span>', 't = ' + f(st.tFell, 6) + ' с', '|ψ| > π/2']);
     rows.push(['Наибольший наклон |ψ|<sub>max</sub>, рад', f(st.psiMax, 3) + ' (' + f(st.psiMax * R2D, 3) + '°)', 'ψ<sub>0</sub> = ' + f(P.Psi0)]);
-    rows.push(['Время установления ψ (±5 % от ψ<sub>0</sub>), с', st.fell ? '—' : f(st.tsPsi, 3), '']);
+    rows.push(['Время установления ψ (±' + f(st.band, 3) + ' рад), с', st.tsPsi === null ? 'угол не установился' : f(st.tsPsi, 6), '']);
     rows.push(['Угол ψ в конце, рад', f(st.psiF, 3), '0']);
-    if (!mode3) rows.push(['Угол колёс θ в конце (статическая ошибка), рад', f(st.thF, 3), '0']);
-    if (mode3) {
-      rows.push(['Скорость θ̇<sub>уст</sub>, рад/с', f(st.thdF, 4), f(P.vref)]);
-      rows.push(['Скорость поворота φ̇<sub>уст</sub>, рад/с', f(st.phidF, 4), f(P.wref)]);
+    if (!mode3) rows.push(['Угол колёс θ в конце, рад', f(st.thF, 3), '0']);
+    if (mode3 && !st.fell) {
+      rows.push(['Средняя θ̇ за последние 10 % времени, рад/с', f(st.thdF, 4), f(P.vref)]);
+      rows.push(['Средняя φ̇ за последние 10 % времени, рад/с', f(st.phidF, 4), f(P.wref)]);
       rows.push(['Ошибка слежения θ − θ<sub>зад</sub> в конце, рад', f(st.thEnd - P.vref * st.tEnd, 3), '']);
       if (key === 'lqr4r') rows.push(['СКО угла наклона ψ (вторая половина), °', f(st.psiRms * R2D, 3), '']);
     }
@@ -704,22 +796,29 @@
     const alive = () => S.R === token && S.tab === tab;
     try {
       for (const k of SIMKEYS[tab] || []) { await getSim(k); if (!alive()) return; }
-      drawTab(tab);
       for (const id of Object.keys(SIMRES)) if (SIMRES[id] === tab) simTable(id, rowsSim(id), id === 'sr_lr3' ? HEAD3 : undefined);
+      await drawTab(tab);
     } catch (e) {
-      console.error(e);
-      $$('.plot-wait').forEach(p => p.innerHTML = '<span>Ошибка моделирования: ' + esc(e.message) + '</span>');
+      if (!alive()) return;
+      $$('.plot-wait, .tbl[id^="s-"] .spinner').forEach(p => { p.parentElement.textContent = e.message; });
     }
   }
   const SIMRES = { sr_lr2: 'lr2', sr_lr3: 'lr3', sr_lr4_1: 'lr4', sr_lr4_3: 'lr4', sr_lr4_4: 'lr4', sr_lr4_4r: 'lr4' };
   const PLOTS = { lr2: ['lr2_up', 'lr2_dn'], lr3: ['lr3_enc', 'lr3_gyro'], lr4: ['lr4_s1', 'lr4_s3', 'lr4_s4', 'lr4_s4r'] };
-  function drawTab(tab) { for (const id of PLOTS[tab] || []) { const el = $('#p-' + id); if (el) drawById(id, el); } }
+  async function drawTab(tab) {
+    await Promise.all((PLOTS[tab] || []).map(id => {
+      const el = $('#p-' + id);
+      if (el) return drawById(id, el);
+    }));
+  }
   function sixPanels(o, extra) {
     const p = (y, yl) => ({ series: [{ x: o.t, y }], yl });
     return [p(o.th, 'θ, рад'), p(o.thd, 'θ̇, рад/с'), p(o.phi, 'φ, рад'), p(o.psi, 'ψ, рад'), p(o.psid, 'ψ̇, рад/с'), p(o.phid, 'φ̇, рад/с')].concat(extra || []);
   }
   /* единая отрисовка рисунков: на странице, в PNG для отчёта и архива */
-  function drawById(id, el, ex) {
+  async function drawById(id, el, ex) {
+    if (!window.Plotly) await SUITE.loadPlots();
+    if (!el.isConnected) return;
     const s = S.sims; ex = ex || {};
     switch (id) {
       case 'lr2_up': case 'lr2_dn': {
@@ -806,11 +905,11 @@
           { key: 'model', title: 'Модель в пространстве состояний', sec: '2.2–2.4', run: 'Rob_SM; s1, s2, eig(A1)',
             result: 'Матрицы A1, B1, A2, B2 и собственные значения A1, как в разд. 2.3–2.4. Для «подвешенного» робота: g_sign = -1; Rob_SM; eig(A1).',
             files: [par, sm] },
-          { key: 'g_plus', title: 'Модель Simulink: робот без регулятора, g > 0', sec: '2.5', run: 'Rob_model_ss', figs: ['lr2_up'],
-            result: 'Модель Rob_ss.slx и окно с графиками θ, ψ, θ̇, ψ̇: координаты неограниченно растут — робот падает.',
+          { key: 'g_plus', title: 'Модель Simulink: робот без регулятора, g > 0', sec: '2.4', run: 'Rob_model_ss', figs: ['lr2_up'],
+            result: 'Модель Rob_ss.slx и графики θ, ψ, θ̇, ψ̇. ' + (P.Uopen ? 'При подаче напряжения отклонение от вертикали растёт.' : 'При нулевом входе все четыре сигнала равны нулю.'),
             files: [par, sm, F('Rob_model_ss.m', 'Строит модель рис. 19 (Rob_ss.slx) и моделирует при g > 0', () => G.modelSS(R, [1]))] },
-          { key: 'g_minus', title: 'Проверка модели: «подвешенный» робот, g < 0', sec: '2.5', run: 'Rob_model_ss', figs: ['lr2_dn'],
-            result: `Затухающие колебания ψ; скорость θ̇ выходит на ${f(R.thdSS)} рад/с. Значения сравните с таблицей «Сравнение моделирования с расчётом».`,
+          { key: 'g_minus', title: 'Проверка модели: «подвешенный» робот, g < 0', sec: '2.4–2.5', run: 'Rob_model_ss', figs: ['lr2_dn'],
+            result: `Сравните полученную скорость θ̇ с расчётным значением ${f(R.thdSS)} рад/с, а наклон ψ с ${f(R.psiSS)} рад.`,
             files: [par, sm, F('Rob_model_ss.m', 'Моделирует «подвешенного» робота (g < 0)', () => G.modelSS(R, [-1]))] }];
       }
       case 'lr3': {
@@ -832,16 +931,16 @@
         const mdl = md => F('Rob_model_lqr.m', 'Строит Rob_lqr.slx (get_states, Control, Plant), lqr_mode = ' + md, () => G.modelLQR(R, md));
         return [
           { key: 's1', title: 'Регулятор по модели наклона s1', sec: '4.1–4.3', run: 'Rob_model_lqr', figs: ['lr4_s1'],
-            result: `Начальный наклон ψ0 = ${f(P.Psi0)} рад гасится регулятором; в Command Window — Klqr и значения в конце моделирования.`,
+            result: `Начальный наклон ψ0 = ${f(P.Psi0)} рад. В Command Window появятся Klqr и значения в конце моделирования.`,
             files: [par, sm(1), cfg0, pre, ctl(1), mdl(1)] },
           { key: 's3', title: 'Регулятор с интегратором', sec: '4.4', run: 'Rob_model_lqr', figs: ['lr4_s3'],
-            result: 'Статическая ошибка по углу θ устранена.',
+            result: 'Сравните конечный угол θ со значением без интегратора на предыдущем шаге.',
             files: [par, sm(2), cfg0, pre, ctl(2), mdl(2)] },
           { key: 's4', title: 'Управление движением', sec: '4.5', run: 'Rob_model_lqr', figs: ['lr4_s4'],
-            result: `Робот едет со скоростью θ̇ = ${f(P.vref)} рад/с и поворачивает со скоростью φ̇ = ${f(P.wref)} рад/с, сохраняя равновесие.`,
+            result: `Сравните скорости на графиках с заданными θ̇ = ${f(P.vref)} рад/с и φ̇ = ${f(P.wref)} рад/с.`,
             files: [par, sm(3), cfg0, pre, ctl(3), mdl(3)] },
           { key: 's4_real', title: 'Неидеальные датчики (real_model = 1)', sec: '4.5', run: 'Rob_model_lqr', figs: ['lr4_s4r'],
-            result: 'То же движение с квантованием ШИМ и датчиков: появляются мелкие колебания ψ.',
+            result: 'Сравните наклон ψ и скорости с предыдущим шагом. При квантовании ШИМ и датчиков робот может потерять равновесие.',
             files: [par, sm(3), F('config.m', 'real_model = 1 — квантование ШИМ и датчиков', () => G.config(R, 1)), pre, ctl(3), mdl(3)] }];
       }
     }
@@ -939,19 +1038,25 @@ ${st.files.map(x => '  ' + x.name.padEnd(18) + x.desc + tag[x.mark || '']).join(
       <ol class="steps">${items}</ol>${fin}</section>`;
   }
   async function zipStep(tab, k, btn) {
-    const st = STEPS[k], zip = new JSZip(), root = varTag() + '/';
-    addStepFiles(zip, tab, k, st, root);
+    const st = STEPS[k], zip = new JSZip(), tag = varTag();
     btn.disabled = true;
-    const blob = await zip.generateAsync({ type: 'blob' });
-    btn.disabled = false;
-    downloadBlob(varTag() + '_' + stepSlug(tab, k, st) + '.zip', blob);
-    toast('Архив шага ' + (k + 1) + ' сформирован');
+    try {
+      addStepFiles(zip, tab, k, st, tag + '/');
+      const blob = await zip.generateAsync({ type: 'blob' });
+      downloadBlob(tag + '_' + stepSlug(tab, k, st) + '.zip', blob);
+      toast('Архив шага ' + (k + 1) + ' сформирован');
+    } catch (e) { toast('Ошибка экспорта. ' + e.message); }
+    finally { btn.disabled = false; }
   }
   function bindFiles(root) {
     const file = id => { const [s, k] = id.split(':'); return FSET[s][+k]; };
     $$('[data-copy]', root).forEach(b => b.onclick = () => copyText(CODE[b.dataset.copy].src));
     $$('[data-sh]', root).forEach(b => b.onclick = () => copyText(SIMHINT[b.dataset.sh], 'Значение скопировано'));
-    $$('[data-dl]', root).forEach(b => b.onclick = () => downloadText(CODE[b.dataset.dl].name.replace(/\s*\(.*\)$/, '').replace(/\s+/g, '_') + '.m', CODE[b.dataset.dl].src));
+    $$('[data-dl]', root).forEach(b => b.onclick = () => {
+      const { name, src } = CODE[b.dataset.dl];
+      const fn = src.match(/^function\s+.*?=\s*(\w+)\s*\(/m);
+      downloadText((fn ? fn[1] : name.replace(/\s*\(.*\)$/, '').replace(/\s+/g, '_')) + '.m', src);
+    });
     $$('[data-fcopy]', root).forEach(b => b.onclick = () => copyText(file(b.dataset.fcopy).gen()));
     $$('[data-fdl]', root).forEach(b => b.onclick = () => { const f = file(b.dataset.fdl); downloadText(f.name, f.gen()); });
     $$('[data-fview]', root).forEach(b => b.onclick = () => {
@@ -974,8 +1079,10 @@ ${st.files.map(x => '  ' + x.name.padEnd(18) + x.desc + tag[x.mark || '']).join(
   function fallbackCopy(t, done) {
     const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '-1000px';
     document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); done(); } catch (e) { toast('Не удалось скопировать — выделите текст вручную'); }
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { /* браузер запретил копирование */ }
     ta.remove();
+    if (ok) done(); else prompt('Браузер запретил копирование. Выделите текст и нажмите Ctrl+C.', t);
   }
   function downloadBlob(name, blob) {
     if (window.SUITE && SUITE.save) return SUITE.save(name, blob);   // общий механизм (suite.js): сайт или артефакт claude.ai
@@ -986,43 +1093,57 @@ ${st.files.map(x => '  ' + x.name.padEnd(18) + x.desc + tag[x.mark || '']).join(
   function downloadText(name, text) { downloadBlob(name, new Blob([text], { type: 'text/plain;charset=utf-8' })); toast('Файл ' + name + ' сохранён'); }
 
   /* ---------- ZIP ---------- */
+  // Пока строятся рисунки, нельзя смешивать в одном архиве разные варианты и настройки отчёта.
+  function exportGuard() {
+    const R = S.R, title = JSON.stringify(S.T);
+    return () => {
+      if (S.R !== R || title !== JSON.stringify(S.T)) throw new Error('Данные изменились во время экспорта. Запустите скачивание ещё раз.');
+    };
+  }
   const varTag = () => S.P.variant ? 'Variant_' + S.P.variant : 'Primer';
   function addLabFiles(zip, tab, root) { for (const f of labFiles(tab)) zip.file(root + f.path, f.gen()); }
   async function zipLab(tab, btn) {
-    const zip = new JSZip(), root = varTag() + '/';
-    addLabFiles(zip, tab, root);
-    zip.file(root + 'README.txt', G.readme(S.R));
+    const zip = new JSZip(), tag = varTag(), root = tag + '/';
     btn.disabled = true; const old = btn.innerHTML;
-    try { zip.file(root + docxName(), await buildDocxBlob(t => { btn.innerHTML = '<span class="spinner"></span>' + t; })); } catch (e) { console.error(e); }
-    btn.innerHTML = old;
-    const blob = await zip.generateAsync({ type: 'blob' });
-    btn.disabled = false;
-    downloadBlob(varTag() + '_' + FOLDER[tab] + '.zip', blob);
-    toast('Архив этапа сформирован');
+    try {
+      addLabFiles(zip, tab, root);
+      zip.file(root + 'README.txt', G.readme(S.R));
+      zip.file(root + docxName(), await buildDocxBlob(t => { btn.innerHTML = '<span class="spinner"></span>' + t; }));
+      const blob = await zip.generateAsync({ type: 'blob' });
+      downloadBlob(tag + '_' + FOLDER[tab] + '.zip', blob);
+      toast('Архив этапа сформирован');
+    } catch (e) { toast('Ошибка экспорта. ' + e.message); }
+    finally { btn.disabled = false; btn.innerHTML = old; }
   }
   async function zipAll(btn) {
-    const R = S.R;
+    const R = S.R, check = exportGuard(), tag = varTag();
     btn.disabled = true; const old = btn.innerHTML;
     const prog = t => { btn.innerHTML = '<span class="spinner"></span>' + t; };
     try {
-      const zip = new JSZip(), root = varTag() + '/';
+      const zip = new JSZip(), root = tag + '/';
       for (const t of ALLTABS) addLabFiles(zip, t, root);
       for (const t of ALLTABS) stepsMarked(t).forEach((st, k) => addStepFiles(zip, t, k, st, root + 'Po_shagam/'));
       zip.file(root + 'README.txt', G.readme(R));
       const keys = [].concat(SIMKEYS.lr2, SIMKEYS.lr3, SIMKEYS.lr4);
-      for (let k = 0; k < keys.length; k++) { prog(' Моделирование ' + (k + 1) + '/' + keys.length); await getSim(keys[k]); await sleep(10); if (S.R !== R) throw new Error('Данные изменились во время экспорта'); }
+      for (let k = 0; k < keys.length; k++) { prog(' Моделирование ' + (k + 1) + '/' + keys.length); await getSim(keys[k]); await sleep(10); check(); }
       const ids = [].concat(PLOTS.lr2, PLOTS.lr3, PLOTS.lr4);
-      for (let k = 0; k < ids.length; k++) { prog(' Графики ' + (k + 1) + '/' + ids.length); const im = await plotPng(ids[k]); zip.file(root + 'Report/img/' + ids[k] + '.png', im.data, { base64: true }); }
+      const plots = {};
+      for (let k = 0; k < ids.length; k++) {
+        prog(' Графики ' + (k + 1) + '/' + ids.length);
+        const id = ids[k], im = await plotPng(id);
+        check(); plots[id] = im;
+        zip.file(root + 'Report/img/' + id + '.png', im.data, { base64: true });
+      }
       prog(' Данные…');
       for (const [name, csv] of Object.entries(allCsv())) zip.file(root + 'Report/data/' + name + '.csv', csv);
       zip.file(root + 'Report/report.html', reportHtml(ids));
       prog(' Отчёт…');
-      zip.file(root + docxName(), await buildDocxBlob());
+      zip.file(root + docxName(), await buildDocxBlob(prog, plots));
       prog(' Упаковка…');
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-      downloadBlob(varTag() + '_Robot.zip', blob);
+      downloadBlob(tag + '_Robot.zip', blob);
       toast('Полный архив сформирован');
-    } catch (e) { console.error(e); toast('Ошибка экспорта: ' + e.message); }
+    } catch (e) { toast('Ошибка экспорта. ' + e.message); }
     btn.disabled = false; btn.innerHTML = old;
   }
   /* ---------- отчёт Word ---------- */
@@ -1041,7 +1162,7 @@ ${st.files.map(x => '  ' + x.name.padEnd(18) + x.desc + tag[x.mark || '']).join(
   function svgPng(id) {
     return new Promise((res, rej) => {
       let svg = diagramSvg(id);
-      if (!svg) return res(null);
+      if (!svg) return rej(new Error('Не удалось построить схему ' + id));
       const m = svg.match(/viewBox="0 0 (\d+) (\d+)"/); const w = +m[1], h = +m[2];
       svg = svg.replace(/(<svg[^>]*>)/, '$1' + SVG_STYLE);
       const img = new Image(), k = 3;
@@ -1124,23 +1245,30 @@ ${st.files.map(x => '  ' + x.name.padEnd(18) + x.desc + tag[x.mark || '']).join(
     const mm = h.slice(a, b + 7).replace(/^<math[^>]*>/, '<math xmlns="http://www.w3.org/1998/Math/MathML">');
     return OMML.convert(mm, { size: size || 28 });
   }
-  async function buildDocxBlob(prog) {
-    for (const t of ALLTABS) for (const k of SIMKEYS[t] || []) { prog && prog('Моделирование…'); await getSim(k); await sleep(5); }
+  async function buildDocxBlob(prog, plots = {}) {
+    const check = exportGuard();
+    for (const t of ALLTABS) for (const k of SIMKEYS[t] || []) { prog && prog('Моделирование…'); await getSim(k); await sleep(5); check(); }
     const png = {};
     const ids = [];
     for (const t of ALLTABS) for (const it of S.R['L' + t.slice(2)].items) if (it.k === 'plot' || it.k === 'diagram') ids.push(it);
     for (let k = 0; k < ids.length; k++) {
       prog && prog('Рисунки ' + (k + 1) + '/' + ids.length);
       const it = ids[k];
-      const im = it.k === 'diagram' ? await svgPng(it.id) : await plotPng(it.id);
+      const im = it.k === 'diagram' ? await svgPng(it.id) : plots[it.id] || await plotPng(it.id);
+      check();
       png[it.id] = im && S.T.watermark ? await watermark(im, [it.k === 'diagram' ? 'Замените схемой из MATLAB Simulink' : 'Замените рисунком из MATLAB', 'Что вставить: ' + it.title + '.', 'Откуда: ' + figSource(it.id)]) : im;
+      check();
     }
     prog && prog('Сборка документа…');
     const meas = document.createElement('div'); meas.style.cssText = 'position:absolute;left:-20000px;top:0;visibility:hidden;white-space:nowrap;font-size:18.67px';
     document.body.appendChild(meas);
     const measure = t => { meas.innerHTML = katex.renderToString(texify(t), { displayMode: true, throwOnError: false, strict: 'ignore' }); const k = meas.querySelector('.katex'); return k ? k.getBoundingClientRect().width : 0; };
     const ctx = { S, L, omml, png, simRows: rowsSim, labFiles, mcode, measure };
-    try { return await REPORT.build(ctx, S.T, { explain: S.T.explain, listings: S.T.listings, readable: S.T.readable, codePlain: S.T.codePlain, questions: S.T.questions, eqNum: !!S.T.eqNum, line1: !!S.T.line1 }); } finally { meas.remove(); }
+    try {
+      const blob = await REPORT.build(ctx, S.T, { explain: S.T.explain, listings: S.T.listings, readable: S.T.readable, codePlain: S.T.codePlain, questions: S.T.questions, eqNum: !!S.T.eqNum, line1: !!S.T.line1 });
+      check();
+      return blob;
+    } finally { meas.remove(); }
   }
   function docxName() { return 'Otchet_Robot_' + (S.P.variant ? 'var' + S.P.variant : 'primer') + '.docx'; }
   async function makeDocx(btn) {
@@ -1149,7 +1277,7 @@ ${st.files.map(x => '  ' + x.name.padEnd(18) + x.desc + tag[x.mark || '']).join(
       const blob = await buildDocxBlob(t => { btn.innerHTML = '<span class="spinner"></span>' + t; });
       downloadBlob(docxName(), blob);
       toast('Отчёт ' + docxName() + ' сформирован');
-    } catch (e) { console.error(e); toast('Ошибка формирования отчёта: ' + e.message); }
+    } catch (e) { toast('Ошибка формирования отчёта. ' + e.message); }
     btn.disabled = false; btn.innerHTML = old;
   }
   window.__docxTest = () => buildDocxBlob().then(b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(b); }));
@@ -1177,16 +1305,15 @@ ${st.files.map(x => '  ' + x.name.padEnd(18) + x.desc + tag[x.mark || '']).join(
         if (it.k === 'plot') { fig++; h += imgs.includes(it.id) ? `<figure><img src="img/${it.id}.png" alt=""><figcaption>Рис. ${no}.${fig}. ${esc(it.title)}</figcaption></figure>` : ''; }
         else if (it.k === 'diagram') h += `<figure class="dg">${diagramSvg(it.id)}<figcaption>${esc(it.title)}</figcaption></figure>`;
         else if (it.k === 'simres') { const rows = rowsSim(it.id); if (rows) h += simTableHtml(it.title, rows, it.id === 'sr_lr3' ? HEAD3 : undefined); }
-        else h += renderItems([it], tab);
+        else h += renderItems([it], tab, true);
       }
       parts.push(h + '</section>');
     }
     return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${P.variant ? 'Вариант ' + P.variant : 'Пример'} — робот-балансир</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <style>body{font:15px/1.5 "IBM Plex Sans","Segoe UI",Arial,sans-serif;color:#1a222b;max-width:1000px;margin:0 auto;padding:24px}
 h1{font-size:22px;border-bottom:2px solid #1a222b;padding-bottom:6px;margin-top:48px}h2{font-size:17px;margin-top:26px}
 table{border-collapse:collapse;margin:10px 0;font-size:13px}td,th{border:1px solid #aab4bf;padding:4px 8px;text-align:left}caption{text-align:left;font-weight:600;padding:4px 0}
-.katex-display{text-align:left;margin:4px 0}.katex-display>.katex{text-align:left}
+math{font-family:"Cambria Math",math;font-size:1.15em}math[display="block"]{margin:8px 0;width:max-content}.tbl{overflow-x:auto}
 .check{padding:6px 10px;border:1px solid #9cc7ab;background:#eef8f1;margin:6px 0}.check.bad{border-color:#e0a49d;background:#fbeceb}.mark{font-weight:700;margin-right:8px}
 .note{padding:6px 10px;border-left:3px solid #5a3ea8;background:#f1edfa;margin:8px 0}.note.warn{border-color:#9a6512;background:#fbf4e6}.note.bad{border-color:#b8352a;background:#fbeceb}
 figure{margin:14px 0}figure img{max-width:100%;border:1px solid #ccd4dd}figcaption{font-size:13px;color:#5a6776}
@@ -1195,7 +1322,7 @@ svg.ssdm .wire{fill:none;stroke:#1a222b;stroke-width:1.2}svg.ssdm .arrowhead{fil
 svg.ssdm .bt{font:12px monospace;fill:#1a222b}svg.ssdm .frac{stroke:#1a222b}svg.ssdm .cap{font:10.5px sans-serif;fill:#5a6776}svg.ssdm .sum{fill:#fff;stroke:#1a222b}svg.ssdm .sumx{stroke:#1a222b;stroke-width:.8}svg.ssdm .sg{font:600 12px monospace;fill:#1a222b}svg.ssdm .lbl{font:italic 12.5px sans-serif;fill:#b4580c}svg.ssdm .dot{fill:#1a222b}
 .calc{border:1.5px dashed #a9b4c0;background:#f3f5f8;padding:6px 12px;margin:8px 0;border-radius:6px}.calc-math{overflow-x:auto}.calc-tools{display:none}.calc-desc{font-size:13px;color:#5a6776;border-top:1px dashed #ccd4dd;padding-top:4px}.dg{overflow-x:auto}.fell{color:#b8352a;font-weight:600}
 @media print{h1{page-break-before:always}section:first-child h1{page-break-before:avoid}pre{max-height:none}}</style></head><body>
-<p><b>${P.variant ? 'Вариант ' + P.variant : 'Пример из методички'}</b> · ${L.VKEYS.map(k => k + ' = ' + fnum(P[k])).join(', ')}</p>
+<p><b>${P.variant ? 'Вариант ' + P.variant : 'Пример из методички'}</b> · ${L.VKEYS.map(k => k + ' = ' + pw(fnum(P[k]))).join(', ')}</p>
 ${parts.join('\n')}</body></html>`;
   }
   /* ---------------- прочее ---------------- */
@@ -1228,6 +1355,14 @@ ${parts.join('\n')}</body></html>`;
     window.addEventListener('resize', setTopH); setTopH();
     load(); loadT();
     const au = getAuto();
+    // Ссылка из адресной строки может изменить только hash уже открытой утилиты.
+    window.addEventListener('hashchange', () => {
+      if (!/^#v\d+(?:-(?:lr\d|data))?(?:&s=[\w-]+)?$/.test(location.hash)) return;
+      clearTimeout(autoTimer); autoTimer = null; S.shared = false;
+      load(); S.skipAuto = true; recompute();
+      if (S.shared) toast('Открыт расчёт по ссылке');
+      window.scrollTo({ top: 0 });
+    });
     if (S.shared) { S.skipAuto = true; recompute(); toast('Открыт расчёт по ссылке'); }
     else if (au && au.P && !/^#v\d/.test(location.hash || '')) {   // ссылка с вариантом открывается сразу, без вопроса об автосохранении
       S.P = L.fromVariant(1); S.T = Object.assign({}, T_DEF); S.tab = 'data';

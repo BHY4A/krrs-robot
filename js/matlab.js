@@ -427,7 +427,7 @@ l(c, 'U/1', 'Ctl/1'); l(c, 'Data/1', 'Terminator/1');
 l(mdl, 'Constant/1', 'Mux/1'); l(mdl, 'Constant/1', 'Mux/2');
 l(mdl, 'Mux/1', 'Controller/1'); l(mdl, 'Controller/1', 'Plant/1'); l(mdl, 'Plant/1', 'Controller/2');
 set_param(mdl, 'PreLoadFcn', sprintf('preload\\nconfig'), 'InitFcn', 'Rob_SM');
-set_param(mdl, 'Solver', 'ode4', 'FixedStep', '${m(R.dt)}', 'StopTime', '${m(P.Tsim)}');
+set_param(mdl, 'Solver', 'ode4', 'FixedStep', '${m(R.dt)}', 'StopTime', '${m(R.tEnd)}');
 save_system(mdl);
 
 ${plotStyle}models = [${models.join(' ')}];   % 0 — идеальная модель, 1 — с квантованием ШИМ и датчиков
@@ -517,7 +517,7 @@ l(c, 'Sum/1', 'K/1'); l(c, 'K/1', 'K_PWM/1'); l(c, 'K_PWM/1', 'Ctl/1');
 ` + plantCode(R, '[0 Psi0 0 0]', q('Plant')) + `
 l(mdl, 'ref/1', 'Controller/1'); l(mdl, 'Controller/1', 'Plant/1'); l(mdl, 'Plant/1', 'Controller/2');
 set_param(mdl, 'PreLoadFcn', sprintf('preload\\nconfig'), 'InitFcn', sprintf('Rob_SM\\ncontrol'));
-set_param(mdl, 'Solver', 'ode4', 'FixedStep', '${m(R.dt)}', 'StopTime', '${m(P.Tsim)}');
+set_param(mdl, 'Solver', 'ode4', 'FixedStep', '${m(R.dt)}', 'StopTime', '${m(R.tEnd)}');
 save_system(mdl);
 
 out = sim(mdl);
@@ -585,7 +585,7 @@ end
     const P = R.P;
     return header('Этап 4. Проверка LQR-регуляторов без Simulink (обратная связь по полному вектору состояния)', R) + `% Нужны parametrs_Rob.m и Rob_SM.m в той же папке.
 g_sign = 1; Rob_SM;
-${saveFlag}T = 0:${m(R.dt)}:${m(P.Tsim)};
+${saveFlag}T = 0:${m(R.dt)}:${m(R.tEnd)};
 K1 = lqr(s1, ${P.qw !== 1 ? m(P.qw) + '*' : ''}eye(4), ${P.rw !== 1 ? m(P.rw) + '*' : ''}eye(2));
 K3 = lqr(s3, ${P.qw !== 1 ? m(P.qw) + '*' : ''}eye(5), ${P.rw !== 1 ? m(P.rw) + '*' : ''}eye(2));
 K4 = lqr(s4, ${P.qw !== 1 ? m(P.qw) + '*' : ''}eye(7), ${P.rw !== 1 ? m(P.rw) + '*' : ''}eye(2));
